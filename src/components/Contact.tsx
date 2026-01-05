@@ -1,457 +1,375 @@
-import { useState, useEffect } from "react";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Calendar } from "@/components/ui/calendar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { format } from "date-fns";
-import { es } from "date-fns/locale";
-import { CalendarIcon, Send } from "lucide-react";
-import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
-import { useAvailableSlots } from "@/hooks/useAvailableSlots";
-import { useDisabledDates } from "@/hooks/useDisabledDates";
+// src/components/Contact.tsx
+import { useEffect, useMemo, useState } from "react";
 
-const contactSchema = z.object({
-  name: z.string().min(2, "El nombre debe tener al menos 2 caracteres"),
-  phone: z.string().min(9, "El teléfono debe tener al menos 9 dígitos"),
-  email: z.string().email("Email inválido"),
-  artist: z.string().min(1, "Selecciona un artista"),
-  service: z.string().min(1, "Selecciona un servicio"),
-  date: z.date({ required_error: "Selecciona una fecha" }),
-  time: z.string().min(1, "Selecciona un horario"),
-  message: z.string().optional(),
-});
+const COOLDOWN_MS = 10 * 60 * 1000; // 10 minutos
+const LOCK_KEY = "blackcat_contact_lock_until";
+const MAX_FILES = 2;
+const MAX_FILE_SIZE_MB = 6;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const SUBMITTED_KEY = "blackcat_contact_submitted"; // Persistent lock key
 
-type ContactFormData = z.infer<typeof contactSchema>;
-
-interface Artist {
-  id: string;
-  display_name: string;
-}
-
-interface Service {
-  id: string;
-  name: string;
-  duration_minutes: number;
-}
-
-const Contact = () => {
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [artists, setArtists] = useState<Artist[]>([]);
-  const [services, setServices] = useState<Service[]>([]);
-  const [loadingArtists, setLoadingArtists] = useState(true);
-  const [loadingServices, setLoadingServices] = useState(false);
-  
-  const { register, handleSubmit, formState: { errors }, setValue, watch } = useForm<ContactFormData>({
-    resolver: zodResolver(contactSchema),
-  });
-
-  const selectedDate = watch("date");
-  const selectedArtist = watch("artist");
-  const selectedService = watch("service");
-  
-  const { slots, loading: slotsLoading, fetchAvailableSlots } = useAvailableSlots();
-  const { isDateDisabled } = useDisabledDates(selectedArtist);
-
-  // Cargar artistas activos
-  useEffect(() => {
-    console.log('🔄 useEffect de artistas ejecutándose...');
-    
-    const loadArtists = async () => {
-      try {
-        setLoadingArtists(true);
-        
-        // Log del estado de sesión
-        const { data: session } = await supabase.auth.getSession();
-        console.log('👤 Estado de sesión:', session?.session ? 'Autenticado' : 'No autenticado');
-        
-        const { data, error } = await supabase
-          .from('artist_public_info')
-          .select('id, display_name')
-          .order('display_name', { ascending: true });
-
-        if (error) {
-          console.error('❌ Error loading artists:', error);
-          throw error;
-        }
-        
-        console.log('✅ Artistas cargados:', data);
-        console.log('📊 Cantidad de artistas:', data?.length || 0);
-        
-        if (!data || data.length === 0) {
-          console.warn('⚠️ No se encontraron artistas activos');
-          toast.error('No hay artistas disponibles en este momento');
-        }
-        
-        setArtists(data || []);
-      } catch (error: any) {
-        console.error('💥 Error en loadArtists:', error);
-        toast.error(`Error al cargar los artistas: ${error.message || 'Error desconocido'}`);
-        setArtists([]);
-      } finally {
-        console.log('🏁 Finalizando carga de artistas');
-        setLoadingArtists(false);
-      }
-    };
-
-    loadArtists();
-  }, []);
-
-  // Cargar servicios del artista seleccionado
-  useEffect(() => {
-    if (!selectedArtist) {
-      setServices([]);
-      setLoadingServices(false);
-      return;
-    }
-
-    const loadServices = async () => {
-      try {
-        setLoadingServices(true);
-        const { data, error } = await supabase
-          .from('artist_services')
-          .select('id, name, duration_minutes')
-          .eq('artist_id', selectedArtist)
-          .eq('is_active', true)
-          .order('name');
-
-        if (error) throw error;
-        
-        if (data && data.length === 0) {
-          toast.error('Este artista no tiene servicios disponibles');
-        }
-        
-        setServices(data || []);
-      } catch (error) {
-        console.error('Error loading services:', error);
-        toast.error('Error al cargar los servicios');
-      } finally {
-        setLoadingServices(false);
-      }
-    };
-
-    loadServices();
-  }, [selectedArtist]);
-
-  // Cargar slots disponibles cuando se selecciona fecha y servicio
-  useEffect(() => {
-    if (selectedArtist && selectedDate && selectedService) {
-      const service = services.find(s => s.id === selectedService);
-      if (service) {
-        const dateStr = format(selectedDate, 'yyyy-MM-dd');
-        fetchAvailableSlots(selectedArtist, dateStr, service.duration_minutes);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedArtist, selectedDate, selectedService, services]);
-
-  const onSubmit = async (data: ContactFormData) => {
-    setIsSubmitting(true);
-    try {
-      const service = services.find(s => s.id === data.service);
-      if (!service) {
-        toast.error("Servicio no encontrado");
-        return;
-      }
-
-      // Calcular end_time basado en la duración del servicio
-      const [hours, minutes] = data.time.split(':').map(Number);
-      const startDate = new Date();
-      startDate.setHours(hours, minutes, 0, 0);
-      const endDate = new Date(startDate.getTime() + service.duration_minutes * 60000);
-      const endTime = format(endDate, 'HH:mm:ss');
-
-      const { error } = await supabase
-        .from('appointments')
-        .insert([{
-          artist_id: data.artist,
-          service_id: data.service,
-          client_name: data.name,
-          client_email: data.email,
-          client_phone: data.phone,
-          date: format(data.date, 'yyyy-MM-dd'),
-          start_time: data.time,
-          end_time: endTime,
-          notes: data.message || null,
-          status: 'confirmed',
-        }]);
-
-      if (error) throw error;
-
-      toast.success("¡Cita confirmada! Te contactaremos para confirmar los detalles.");
-      
-      // Reset form
-      setValue('artist', '');
-      setValue('service', '');
-      setValue('date', undefined as any);
-      setValue('time', '');
-      setValue('message', '');
-    } catch (error: any) {
-      console.error('Error submitting:', error);
-      toast.error(error.message || "Error al enviar la solicitud");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  return (
-    <section id="contact" className="section">
-      <div className="container max-w-4xl">
-        <div className="text-center mb-12">
-          <h2 className="text-4xl md:text-5xl lg:text-6xl font-black mb-4">
-            Reserva tu <span className="text-accent">Cita</span>
-          </h2>
-          <p className="text-lg md:text-xl text-muted-foreground">
-            Completa el formulario y nos pondremos en contacto contigo
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 bg-card p-8 rounded-lg">
-          <div className="grid md:grid-cols-2 gap-6">
-            {/* Name */}
-            <div className="space-y-2">
-              <Label htmlFor="name">Nombre *</Label>
-              <Input
-                id="name"
-                placeholder="Tu nombre"
-                {...register("name")}
-                className={errors.name ? "border-destructive" : ""}
-              />
-              {errors.name && (
-                <p className="text-sm text-destructive">{errors.name.message}</p>
-              )}
-            </div>
-
-            {/* Phone */}
-            <div className="space-y-2">
-              <Label htmlFor="phone">Teléfono *</Label>
-              <Input
-                id="phone"
-                type="tel"
-                placeholder="Tu teléfono"
-                {...register("phone")}
-                className={errors.phone ? "border-destructive" : ""}
-              />
-              {errors.phone && (
-                <p className="text-sm text-destructive">{errors.phone.message}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Email */}
-          <div className="space-y-2">
-            <Label htmlFor="email">Email *</Label>
-            <Input
-              id="email"
-              type="email"
-              placeholder="tu@email.com"
-              {...register("email")}
-              className={errors.email ? "border-destructive" : ""}
-            />
-            {errors.email && (
-              <p className="text-sm text-destructive">{errors.email.message}</p>
-            )}
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-6">
-            {/* Artist */}
-            <div className="space-y-2">
-              <Label htmlFor="artist">Artista *</Label>
-              <Select 
-                onValueChange={(value) => {
-                  setValue("artist", value);
-                  setValue("service", "");
-                  setValue("date", undefined as any);
-                  setValue("time", "");
-                }}
-                disabled={loadingArtists || artists.length === 0}
-              >
-                <SelectTrigger className={errors.artist ? "border-destructive" : ""}>
-                  <SelectValue placeholder={
-                    loadingArtists 
-                      ? "Cargando artistas..." 
-                      : artists.length === 0
-                      ? "No hay artistas disponibles"
-                      : "Selecciona un artista"
-                  } />
-                </SelectTrigger>
-                <SelectContent>
-                  {artists.map((artist) => (
-                    <SelectItem key={artist.id} value={artist.id}>
-                      {artist.display_name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {errors.artist && (
-                <p className="text-sm text-destructive">{errors.artist.message}</p>
-              )}
-            </div>
-
-            {/* Service */}
-            <div className="space-y-2">
-              <Label htmlFor="service">Servicio *</Label>
-              <Select 
-                onValueChange={(value) => {
-                  setValue("service", value);
-                  setValue("date", undefined as any);
-                  setValue("time", "");
-                }}
-                disabled={!selectedArtist || loadingServices || services.length === 0}
-              >
-                <SelectTrigger className={errors.service ? "border-destructive" : ""}>
-                  <SelectValue placeholder={
-                    !selectedArtist 
-                      ? "Primero selecciona un artista" 
-                      : loadingServices
-                      ? "Cargando servicios..."
-                      : services.length === 0
-                      ? "Este artista no tiene servicios disponibles"
-                      : "Selecciona un servicio"
-                  } />
-                </SelectTrigger>
-                <SelectContent>
-                  {services.map((service) => (
-                    <SelectItem key={service.id} value={service.id}>
-                      {service.name} ({service.duration_minutes} min)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {errors.service && (
-                <p className="text-sm text-destructive">{errors.service.message}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Date */}
-          <div className="space-y-2">
-            <Label>Fecha Preferida *</Label>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  disabled={!selectedService}
-                  className={`w-full justify-start text-left font-normal ${
-                    errors.date ? "border-destructive" : ""
-                  }`}
-                >
-                  <CalendarIcon className="mr-2 h-4 w-4" />
-                  {selectedDate ? format(selectedDate, "PPP", { locale: es }) : "Selecciona una fecha"}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
-                <Calendar
-                  mode="single"
-                  selected={selectedDate}
-                  onSelect={(date) => {
-                    if (date) {
-                      setValue("date", date);
-                      setValue("time", "");
-                    }
-                  }}
-                  disabled={(date) => {
-                    // Deshabilitar fechas pasadas
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
-                    if (date < today) return true;
-                    
-                    // Deshabilitar fechas sin disponibilidad o bloqueadas
-                    if (selectedArtist && isDateDisabled(date)) return true;
-                    
-                    return false;
-                  }}
-                  locale={es}
-                  className="pointer-events-auto"
-                />
-              </PopoverContent>
-            </Popover>
-            {errors.date && (
-              <p className="text-sm text-destructive">{errors.date.message}</p>
-            )}
-          </div>
-
-          {/* Time Slots */}
-          {selectedDate && selectedService && (
-            <div className="space-y-2">
-              <Label>Horario Disponible *</Label>
-              {slotsLoading ? (
-                <div className="flex items-center justify-center p-4">
-                  <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary"></div>
-                  <p className="ml-2 text-sm text-muted-foreground">Cargando horarios disponibles...</p>
-                </div>
-              ) : slots.length === 0 ? (
-                <div className="p-4 rounded-lg bg-destructive/10 border border-destructive/20">
-                  <p className="text-sm text-destructive">
-                    No hay horarios disponibles para esta fecha. Por favor, selecciona otro día.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
-                    {slots.map((slot, index) => {
-                      // Formatear hora sin segundos (HH:mm)
-                      const formattedTime = slot.start_time.substring(0, 5);
-                      return (
-                        <Button
-                          key={index}
-                          type="button"
-                          variant={watch("time") === slot.start_time ? "default" : "outline"}
-                          className="h-auto py-3 px-2 text-sm"
-                          onClick={() => setValue("time", slot.start_time)}
-                        >
-                          {formattedTime}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-2">
-                    {slots.length} horario{slots.length !== 1 ? 's' : ''} disponible{slots.length !== 1 ? 's' : ''}
-                  </p>
-                </>
-              )}
-              {errors.time && (
-                <p className="text-sm text-destructive">{errors.time.message}</p>
-              )}
-            </div>
-          )}
-
-          {/* Message */}
-          <div className="space-y-2">
-            <Label htmlFor="message">Mensaje (Opcional)</Label>
-            <Textarea
-              id="message"
-              placeholder="Cuéntanos sobre tu idea de tatuaje..."
-              rows={4}
-              {...register("message")}
-            />
-          </div>
-
-          <Button
-            type="submit"
-            size="lg"
-            className="w-full bg-accent hover:bg-accent/90 text-accent-foreground font-bold"
-            disabled={isSubmitting || !selectedArtist || !selectedService || !selectedDate || !watch("time")}
-          >
-            {isSubmitting ? (
-              "Enviando..."
-            ) : (
-              <>
-                <Send className="mr-2 h-5 w-5" />
-                Enviar Solicitud
-              </>
-            )}
-          </Button>
-        </form>
-      </div>
-    </section>
-  );
+type FormState = {
+    name: string;
+    phone: string;
+    email: string;
+    service: string;
+    date: string;
+    message: string;
+    website: string; // honeypot
 };
 
-export default Contact;
+export default function Contact() {
+    const [form, setForm] = useState<FormState>({
+        name: "",
+        phone: "",
+        email: "",
+        service: "",
+        date: "",
+        message: "",
+        website: "",
+    });
+
+    const [files, setFiles] = useState<File[]>([]);
+    const [error, setError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [submitted, setSubmitted] = useState(false); // Modal state
+
+    const [lockUntil, setLockUntil] = useState<number>(() => {
+        const v = Number(localStorage.getItem(LOCK_KEY) || "0");
+        return Number.isFinite(v) ? v : 0;
+    });
+
+    // Persistent submitted check
+    const [alreadySubmitted, setAlreadySubmitted] = useState(() => {
+        return localStorage.getItem(SUBMITTED_KEY) === "true";
+    });
+
+    const isLocked = useMemo(() => {
+        return alreadySubmitted || Date.now() < lockUntil;
+    }, [alreadySubmitted, lockUntil]);
+
+    useEffect(() => {
+        if (!isLocked) return;
+        // Only check cooldown timer if not permanently submitted
+        if (!alreadySubmitted) {
+            const t = setInterval(() => {
+                const v = Number(localStorage.getItem(LOCK_KEY) || "0");
+                setLockUntil(Number.isFinite(v) ? v : 0);
+            }, 1000);
+            return () => clearInterval(t);
+        }
+    }, [isLocked, alreadySubmitted]);
+
+    const remainingMin = Math.ceil(Math.max(0, (lockUntil - Date.now()) / 1000) / 60);
+
+    const onChange =
+        (key: keyof FormState) =>
+            (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+                setForm((p) => ({ ...p, [key]: e.target.value }));
+            };
+
+    const validateFiles = (incoming: File[]) => {
+        if (incoming.length > MAX_FILES) return `Máximo ${MAX_FILES} imágenes.`;
+        for (const f of incoming) {
+            if (!f.type.startsWith("image/")) return "Solo se permiten archivos de imagen.";
+            if (f.size > MAX_FILE_SIZE_BYTES) return `Cada imagen debe pesar menos de ${MAX_FILE_SIZE_MB}MB.`;
+        }
+        const seen = new Set<string>();
+        for (const f of incoming) {
+            const k = `${f.name}-${f.size}`;
+            if (seen.has(k)) return "Has adjuntado imágenes duplicadas.";
+            seen.add(k);
+        }
+        return null;
+    };
+
+    const onFilesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        setError(null);
+        const list = Array.from(e.target.files || []);
+        const next = list.slice(0, MAX_FILES);
+        const msg = validateFiles(next);
+        if (msg) {
+            setFiles([]);
+            setError(msg);
+            e.target.value = "";
+            return;
+        }
+        setFiles(next);
+    };
+
+    const lockForm = () => {
+        const until = Date.now() + COOLDOWN_MS;
+        localStorage.setItem(LOCK_KEY, String(until));
+        setLockUntil(until);
+    };
+
+    const setPermanentLock = () => {
+        localStorage.setItem(SUBMITTED_KEY, "true");
+        setAlreadySubmitted(true);
+    }
+
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (isLocked || isSubmitting) return;
+
+        setError(null);
+
+        // Honeypot
+        if (form.website.trim().length > 0) {
+            lockForm();
+            return;
+        }
+
+        const msg = validateFiles(files);
+        if (msg) {
+            setError(msg);
+            return;
+        }
+
+        setIsSubmitting(true);
+
+        try {
+            const fd = new FormData();
+            Object.entries(form).forEach(([k, v]) => fd.append(k, v));
+            files.forEach((f, idx) => fd.append(`image_${idx + 1}`, f, f.name));
+
+            const res = await fetch(import.meta.env.VITE_CONTACT_WEBHOOK_URL, {
+                method: "POST",
+                body: fd,
+            });
+            if (!res.ok) throw new Error("No se pudo enviar la solicitud.");
+
+            lockForm();
+            setPermanentLock();
+
+            setForm({ name: "", phone: "", email: "", service: "", date: "", message: "", website: "" });
+            setFiles([]);
+
+            setSubmitted(true);
+        } catch (err: any) {
+            console.error(err);
+            setError(err?.message || "Error enviando el formulario.");
+        } finally {
+            setIsSubmitting(false);
+        }
+    };
+
+    // ✅ Layout compacto y editorial
+    return (
+        <section id="contact" className="py-16 sm:py-20 bg-background scroll-mt-16 relative">
+            <div className="mx-auto w-full max-w-[900px] px-6 sm:px-10">
+                <div className="mb-8 sm:mb-10">
+                    <div className="text-[11px] uppercase tracking-[0.35em] text-muted-foreground/80">
+                        Reserva
+                    </div>
+                    <h2 className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight">
+                        Reserva tu cita
+                    </h2>
+                    <p className="mt-2 text-sm sm:text-base text-muted-foreground">
+                        Citas bajo reserva · Respuesta en 24–48h
+                    </p>
+                </div>
+
+                {/* Card compacta */}
+                <div className={["rounded-2xl border border-border bg-card p-4 sm:p-6", isLocked ? "opacity-70" : ""].join(" ")}>
+                    <form onSubmit={submit} className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+
+                        {/* Honeypot */}
+                        <div className="hidden" aria-hidden="true">
+                            <input value={form.website} onChange={onChange("website")} tabIndex={-1} />
+                        </div>
+
+                        {/* Nombre */}
+                        <div>
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Nombre *
+                            </label>
+                            <input
+                                required
+                                value={form.name}
+                                onChange={onChange("name")}
+                                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+                                placeholder="Tu nombre"
+                                disabled={isLocked || isSubmitting}
+                            />
+                        </div>
+
+                        {/* Teléfono */}
+                        <div>
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Teléfono *
+                            </label>
+                            <input
+                                required
+                                value={form.phone}
+                                onChange={onChange("phone")}
+                                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+                                placeholder="Tu teléfono"
+                                disabled={isLocked || isSubmitting}
+                            />
+                        </div>
+
+                        {/* Email full */}
+                        <div className="sm:col-span-2">
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Email *
+                            </label>
+                            <input
+                                required
+                                type="email"
+                                value={form.email}
+                                onChange={onChange("email")}
+                                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+                                placeholder="tu@email.com"
+                                disabled={isLocked || isSubmitting}
+                            />
+                        </div>
+
+                        {/* Servicio */}
+                        <div>
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Servicio *
+                            </label>
+                            <select
+                                required
+                                value={form.service}
+                                onChange={onChange("service")}
+                                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+                                disabled={isLocked || isSubmitting}
+                            >
+                                <option value="">Selecciona un servicio</option>
+                                <option>Blackwork</option>
+                                <option>Fine line</option>
+                                <option>Cover / Rework</option>
+                                <option>Diseño personalizado</option>
+                            </select>
+                        </div>
+
+                        {/* Fecha */}
+                        <div>
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Fecha preferida *
+                            </label>
+                            <input
+                                required
+                                type="date"
+                                value={form.date}
+                                onChange={onChange("date")}
+                                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-foreground/40"
+                                disabled={isLocked || isSubmitting}
+                            />
+                        </div>
+
+                        {/* Imágenes full */}
+                        <div className="sm:col-span-2">
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Adjuntar imágenes (máx. {MAX_FILES})
+                            </label>
+
+                            <div className="rounded-xl border border-border bg-background p-3">
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    onChange={onFilesChange}
+                                    className="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-foreground file:px-3 file:py-2 file:text-background hover:file:opacity-90 cursor-pointer"
+                                    disabled={isLocked || isSubmitting}
+                                />
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs text-muted-foreground">
+                                        Máx. {MAX_FILES} imágenes · {MAX_FILE_SIZE_MB}MB por imagen.
+                                    </p>
+
+                                    {/* File List */}
+                                    {files.length > 0 && (
+                                        <div className="flex gap-2">
+                                            {files.map((f) => (
+                                                <span key={`${f.name}-${f.size}`} className="text-[10px] bg-foreground/5 border border-foreground/10 px-2 py-0.5 rounded-md text-foreground/70 truncate max-w-[150px]">
+                                                    {f.name}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Mensaje */}
+                        <div className="sm:col-span-2">
+                            <label className="block text-[11px] uppercase tracking-[0.28em] text-muted-foreground mb-2">
+                                Mensaje (opcional)
+                            </label>
+                            <textarea
+                                rows={4}
+                                value={form.message}
+                                onChange={onChange("message")}
+                                className="w-full rounded-xl border border-border bg-background px-3 py-3 text-sm outline-none focus:border-foreground/40 resize-none"
+                                placeholder="Zona del cuerpo, tamaño aproximado y referencias…"
+                                disabled={isLocked || isSubmitting}
+                            />
+                            <p className="mt-2 text-xs text-muted-foreground">
+                                Consejo: añade 2–3 referencias y medidas aproximadas.
+                            </p>
+                        </div>
+
+                        {/* Error Message */}
+                        {error && (
+                            <div className="sm:col-span-2 rounded-xl border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-600">
+                                {error}
+                            </div>
+                        )}
+
+                        {/* CTA */}
+                        <div className="sm:col-span-2 flex items-center justify-between gap-4 mt-2">
+                            <p className="text-xs text-muted-foreground hidden sm:block">
+                                {alreadySubmitted ? "Solicitud enviada." : isLocked
+                                    ? `Formulario bloqueado (${remainingMin} min).`
+                                    : "* Responderemos en 24–48h (bajo reserva)."}
+                            </p>
+
+                            <button
+                                type="submit"
+                                disabled={isLocked || isSubmitting}
+                                className="ml-auto h-10 rounded-full bg-foreground px-6 text-sm font-medium text-background hover:opacity-90 disabled:opacity-50 transition-opacity"
+                            >
+                                {isSubmitting ? "Enviando..." : isLocked ? "Bloqueado" : "Enviar solicitud"}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            {/* ✅ Custom Editorial Modal */}
+            {submitted && (
+                <div className="fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center px-6">
+                    <div className="w-full max-w-md rounded-2xl bg-black border border-white/10 p-8 text-center shadow-2xl">
+
+                        <div className="text-[11px] uppercase tracking-[0.35em] text-white/50 mb-4">
+                            Reserva
+                        </div>
+
+                        <h3 className="text-white text-2xl font-semibold mb-3">
+                            Solicitud enviada
+                        </h3>
+
+                        <p className="text-white/70 text-sm leading-relaxed">
+                            Hemos recibido tu solicitud.<br />
+                            Te responderemos en un plazo de <span className="text-white">24–48h</span>.
+                        </p>
+
+                        <p className="mt-4 text-white/40 text-xs">
+                            Trabajamos únicamente con cita previa.
+                        </p>
+
+                        <button
+                            onClick={() => setSubmitted(false)}
+                            className="mt-6 inline-flex items-center justify-center rounded-full px-6 py-2 text-sm border border-white/20 text-white/80 hover:border-white hover:text-white transition"
+                        >
+                            Cerrar
+                        </button>
+                    </div>
+                </div>
+            )}
+        </section>
+    );
+}

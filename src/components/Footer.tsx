@@ -1,81 +1,76 @@
-import { MapPin, Phone, Mail, Instagram, Facebook } from "lucide-react";
 
-const Footer = () => {
+export default function Footer() {
   return (
-    <footer className="bg-card border-t border-border">
-      <div className="container py-12">
-        <div className="grid md:grid-cols-3 gap-8">
-          {/* Contact Info */}
+    <footer className="bg-black text-white/80">
+      <div className="mx-auto max-w-[1200px] px-6 sm:px-10 py-14">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-10">
+
+          {/* CONTACTO */}
           <div>
-            <h3 className="text-xl font-black mb-4">Contacto</h3>
-            <div className="space-y-3 text-muted-foreground">
-              <div className="flex items-start gap-3">
-                <MapPin className="w-5 h-5 mt-0.5 flex-shrink-0" />
-                <span>Carrer del Born, 15<br />08003 Barcelona</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <Phone className="w-5 h-5 flex-shrink-0" />
-                <span>+34 123 456 789</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <Mail className="w-5 h-5 flex-shrink-0" />
-                <span>info@blackcattattoo.com</span>
-              </div>
+            <div className="text-[11px] uppercase tracking-[0.35em] text-white/50 mb-4">
+              Contacto
             </div>
+
+            <ul className="space-y-3 text-sm">
+              <li>Carrer del Born, 15<br />08003 · Barcelona</li>
+              <li>+34 123 456 789</li>
+              <li className="text-white/60">info@blackcattattoo.com</li>
+            </ul>
           </div>
 
-          {/* Hours */}
+          {/* HORARIO */}
           <div>
-            <h3 className="text-xl font-black mb-4">Horario</h3>
-            <div className="space-y-2 text-muted-foreground">
-              <div className="flex justify-between">
-                <span>Lunes - Viernes</span>
-                <span className="font-semibold">10:00 - 20:00</span>
-              </div>
-              <div className="flex justify-between">
+            <div className="text-[11px] uppercase tracking-[0.35em] text-white/50 mb-4">
+              Horario
+            </div>
+
+            <ul className="space-y-3 text-sm">
+              <li className="flex justify-between max-w-[220px]">
+                <span>Lunes – Viernes</span>
+                <span className="text-white/60">10:00 – 20:00</span>
+              </li>
+              <li className="flex justify-between max-w-[220px]">
                 <span>Sábado</span>
-                <span className="font-semibold">11:00 - 19:00</span>
-              </div>
-              <div className="flex justify-between">
+                <span className="text-white/60">11:00 – 19:00</span>
+              </li>
+              <li className="flex justify-between max-w-[220px]">
                 <span>Domingo</span>
-                <span className="font-semibold">Cerrado</span>
-              </div>
-            </div>
+                <span className="text-white/40">Cerrado</span>
+              </li>
+            </ul>
           </div>
 
-          {/* Social */}
+          {/* REDES */}
           <div>
-            <h3 className="text-xl font-black mb-4">Síguenos</h3>
+            <div className="text-[11px] uppercase tracking-[0.35em] text-white/50 mb-4">
+              Síguenos
+            </div>
+
             <div className="flex gap-4">
               <a
-                href="https://instagram.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-12 h-12 bg-secondary hover:bg-accent rounded-full flex items-center justify-center transition-colors"
+                href="#"
+                className="text-white/60 hover:text-white transition"
                 aria-label="Instagram"
               >
-                <Instagram className="w-6 h-6" />
+                Instagram
               </a>
               <a
-                href="https://facebook.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-12 h-12 bg-secondary hover:bg-accent rounded-full flex items-center justify-center transition-colors"
+                href="#"
+                className="text-white/60 hover:text-white transition"
                 aria-label="Facebook"
               >
-                <Facebook className="w-6 h-6" />
+                Facebook
               </a>
             </div>
           </div>
         </div>
 
-        {/* Bottom Bar */}
-        <div className="mt-12 pt-8 border-t border-border text-center text-sm text-muted-foreground">
-          <p>&copy; {new Date().getFullYear()} Black Cat Tattoo Studio. Todos los derechos reservados.</p>
+        {/* Divider */}
+        <div className="mt-12 border-t border-white/10 pt-6 flex flex-col sm:flex-row justify-between text-xs text-white/40">
+          <span>© {new Date().getFullYear()} Black Cat Tattoo Studio</span>
+          <span>Barcelona</span>
         </div>
       </div>
     </footer>
   );
-};
-
-export default Footer;
+}
